@@ -186,3 +186,23 @@ def column_name_data():
                  }
     df = pd.DataFrame(data_dict)
     return df
+
+
+@pytest.fixture
+def mixed_type_data():
+    """Sample data with a mix of dtypes, including numbers and booleans stored
+    in object columns
+    """
+    data_dict = {'group': ['x', 'x', 'y', 'y'],
+                 'float': [1.0, None, 3.0, 5.0],
+                 'int': [1, 2, 3, 4],
+                 'object_int': pd.Series([1, None, 3, 4], dtype='object'),
+                 'text': ['a', None, 'b', 'b'],
+                 'bool': [True, False, True, True],
+                 'object_bool': pd.Series([True, None, False, True],
+                                          dtype='object'),
+                 'date': pd.to_datetime(['2020-01-01', None, '2020-01-03',
+                                         '2020-01-05'])
+                 }
+    df = pd.DataFrame(data_dict)
+    return df
