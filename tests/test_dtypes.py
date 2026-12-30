@@ -58,6 +58,25 @@ class TestGroupByImputerDtypes(object):
         expected.loc[1, 'date'] = expected.loc[0, 'date']
         tm.assert_frame_equal(result, expected)
 
+    @pytest.mark.parametrize('impute_type', ['mean', 'median'])
+    def test_all_digits_in_text(self, impute_type):
+        # Test that text isn't imputed with a number
+        X = pd.DataFrame({'a': ['1', '2', None, '4']})
+        prep = GroupByImputer(impute_type)
+        result = prep.fit_transform(X)
+        tm.assert_frame_equal(result, X)
+
+    def test_groups_duplicate_index(self, mixed_type_data):
+        # Test that rows with the same index are imputed separately
+        mixed_type_data.index = [0, 1, 1, 0]
+        mixed_type_data['float'] = [1.0, None, None, 5.0]
+        mixed_type_data = mixed_type_data[['group', 'float']]
+        prep = GroupByImputer('mean', 'group')
+        result = prep.fit_transform(mixed_type_data)
+        expected = mixed_type_data.copy()
+        expected['float'] = [1.0, 1.0, 5.0, 5.0]
+        tm.assert_frame_equal(result, expected)
+
     @pytest.mark.parametrize('impute_type', ['mean', 'median', 'sum'])
     def test_groups_numeric(self, mixed_type_data, impute_type):
         # Test that only numeric dtypes are imputed for numeric functions
@@ -221,6 +240,15 @@ class TestDummyDtypes(object):
         expected['a_or_b'] = [1, 0, 1, 1]
         tm.assert_frame_equal(result, expected)
 
+    def test_text_contains_one_pattern(self, mixed_type_data):
+        # Test missing text with only one pattern
+        mapper = {'text': {'has_a': [{'pattern': 'a', 'kwargs': {}}]}}
+        prep = TextContainsDummyExtractor(mapper)
+        result = prep.fit_transform(mixed_type_data)
+        expected = mixed_type_data.copy()
+        expected['has_a'] = [1, 0, 0, 0]
+        tm.assert_frame_equal(result, expected)
+
     def test_bitwise(self, boolean_data):
         # Test that bitwise operators return int64
         prep = BitwiseOperator('and', {'f': ['a', 'b']})
@@ -273,6 +301,17 @@ class TestNumericDtypes(object):
         exp_dict = {'float': [1.0, None, 3.0, 5.0],
                     'float_GRP': ['(0.0, 2.5]', 'Other', '(2.5, 4.0]',
                                   'Other']
+                    }
+        expected = pd.DataFrame(exp_dict)
+        tm.assert_frame_equal(result, expected)
+
+    def test_binner_integer_labels(self, mixed_type_data):
+        # Test that integer bins are kept in the labels
+        prep = ContinuousFeatureBinner('float', [0, 2, 4],
+                                       right_inclusive=False)
+        result = prep.fit_transform(mixed_type_data[['float']])
+        exp_dict = {'float': [1.0, None, 3.0, 5.0],
+                    'float_GRP': ['[0, 2)', 'Other', '[2, 4)', 'Other']
                     }
         expected = pd.DataFrame(exp_dict)
         tm.assert_frame_equal(result, expected)

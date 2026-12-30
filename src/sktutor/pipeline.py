@@ -1,10 +1,7 @@
 # -*- coding: utf-8 -*-
 from sklearn.pipeline import (FeatureUnion as SKFeatureUnion,
-                              _fit_transform_one, _name_estimators,
-                              _transform_one)
-from joblib import Parallel, delayed
+                              _name_estimators)
 import pandas as pd
-import numpy as np
 
 
 class FeatureUnion(SKFeatureUnion):
@@ -14,51 +11,15 @@ class FeatureUnion(SKFeatureUnion):
     :param n_jobs: Number of jobs to run in parallel (default 1).
     """
 
-    def fit_transform(self, X, y=None, **fit_params):
-        """Transform X separately by each transformer, concatenate results.
+    def _hstack(self, Xs):
+        """Concatenate the results of the transformers, keeping the row index
+        and the column names.  Used by ``fit_transform`` and ``transform``.
 
-        :param X: Input data to be transformed.
-        :type X: iterable or array-like, depending on transformers
+        :param Xs: The result of each transformer.
+        :type Xs: list of pandas DataFrames
         :rtype: DataFrame with concatenated results of transformers.
         """
-        self._validate_transformers()
-        result = Parallel(n_jobs=self.n_jobs)(
-            delayed(_fit_transform_one)(
-                transformer=trans,
-                weight=weight,
-                X=X,
-                y=y,
-                **fit_params
-            )
-            for name, trans, weight in self._iter())
-        if not result:
-            # All transformers are None
-            return np.zeros((X.shape[0], 0))
-        Xs, transformers = zip(*result)
-        self._update_transformer_list(transformers)
-        Xs = pd.concat(Xs, axis=1)
-        return Xs
-
-    def transform(self, X):
-        """Transform X separately by each transformer, concatenate results.
-
-        :param X: Input data to be transformed.
-        :type X: iterable or array-like, depending on transformers
-        :rtype: DataFrame with concatenated results of transformers.
-        """
-        Xs = Parallel(n_jobs=self.n_jobs)(
-            delayed(_transform_one)(
-                transformer=trans,
-                weight=weight,
-                X=X,
-                y=None
-            )
-            for name, trans, weight in self._iter())
-        if not Xs:
-            # All transformers are None
-            return np.zeros((X.shape[0], 0))
-        Xs = pd.concat(Xs, axis=1)
-        return Xs
+        return pd.concat(Xs, axis=1)
 
 
 def make_union(*transformers, **kwargs):

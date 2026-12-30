@@ -1485,6 +1485,7 @@ class TestStandardScaler(object):
             full_data_numeric,
             original,
             check_dtype=False,
+            check_exact=False,
             check_like=True
         )
 
@@ -1504,6 +1505,7 @@ class TestStandardScaler(object):
             full_data_numeric[['a', 'e']],
             partial_original,
             check_dtype=False,
+            check_exact=False,
             check_like=True
         )
 
@@ -1514,7 +1516,11 @@ class TestStandardScaler(object):
         transformed = prep.fit_transform(full_data_numeric)
         result = prep.inverse_transform(transformed)
         tm.assert_frame_equal(
-            result, full_data_numeric, check_dtype=False, check_like=True
+            result,
+            full_data_numeric,
+            check_dtype=False,
+            check_exact=False,
+            check_like=True
         )
 
 

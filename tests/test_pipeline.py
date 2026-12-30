@@ -3,9 +3,23 @@
 
 import pytest
 from sktutor.preprocessing import (GroupByImputer, MissingValueFiller,
-                                   ColumnExtractor, ColumnDropper)
+                                   OverMissingThresholdDropper,
+                                   ValueReplacer, FactorLimiter,
+                                   SingleValueAboveThresholdDropper,
+                                   SingleValueDropper, ColumnExtractor,
+                                   ColumnDropper, DummyCreator,
+                                   ColumnValidator, TextContainsDummyExtractor,
+                                   BitwiseOperator, BoxCoxTransformer,
+                                   InteractionCreator, StandardScaler,
+                                   ColumnNameCleaner, PolynomialFeatures,
+                                   ContinuousFeatureBinner, TypeExtractor,
+                                   GenericTransformer, MissingColumnsReplacer,
+                                   SklearnPandasWrapper)
 from sktutor.pipeline import (FeatureUnion, make_union)
+from sklearn.exceptions import NotFittedError
 from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import MinMaxScaler
+from sklearn.utils.validation import check_is_fitted
 import pandas as pd
 import pandas.testing as tm
 
@@ -17,7 +31,8 @@ class TestFeatureUnion(object):
         # Test FeatureUnion
         CONTINUOUS_FIELDS = missing_data.select_dtypes(
             ['int64', 'float64']).columns.tolist()
-        FACTOR_FIELDS = missing_data.select_dtypes(['object']).columns
+        FACTOR_FIELDS = missing_data.select_dtypes(
+            exclude=['number']).columns
         CONTINUOUS_FIELDS.append('b')
         fu = FeatureUnion(
             [('Continuous Pipeline', make_pipeline(
@@ -57,7 +72,8 @@ class TestFeatureUnion(object):
         # Test FeatureUnion fit_transform
         CONTINUOUS_FIELDS = missing_data.select_dtypes(
             ['int64', 'float64']).columns.tolist()
-        FACTOR_FIELDS = missing_data.select_dtypes(['object']).columns
+        FACTOR_FIELDS = missing_data.select_dtypes(
+            exclude=['number']).columns
         CONTINUOUS_FIELDS.append('b')
         fu = FeatureUnion(
             [('Continuous Pipeline', make_pipeline(
@@ -100,7 +116,8 @@ class TestFeatureUnion(object):
 
         CONTINUOUS_FIELDS = missing_data.select_dtypes(
             ['int64', 'float64']).columns.tolist()
-        FACTOR_FIELDS = missing_data.select_dtypes(['object']).columns
+        FACTOR_FIELDS = missing_data.select_dtypes(
+            exclude=['number']).columns
         CONTINUOUS_FIELDS.append('b')
         fu = FeatureUnion(
             [('Continuous Pipeline', make_pipeline(
@@ -144,7 +161,8 @@ class TestMakeUnion(object):
         # Test make_union
         CONTINUOUS_FIELDS = missing_data.select_dtypes(
             ['int64', 'float64']).columns.tolist()
-        FACTOR_FIELDS = missing_data.select_dtypes(['object']).columns
+        FACTOR_FIELDS = missing_data.select_dtypes(
+            exclude=['number']).columns
         CONTINUOUS_FIELDS.append('b')
         fu = make_union(
             make_pipeline(
@@ -184,7 +202,8 @@ class TestMakeUnion(object):
         # Test throwing value error because of kwargs
         CONTINUOUS_FIELDS = missing_data.select_dtypes(
             ['int64', 'float64']).columns.tolist()
-        FACTOR_FIELDS = missing_data.select_dtypes(['object']).columns
+        FACTOR_FIELDS = missing_data.select_dtypes(
+            exclude=['number']).columns
         CONTINUOUS_FIELDS.append('b')
         with pytest.raises(TypeError):
             fu = make_union(
@@ -201,3 +220,61 @@ class TestMakeUnion(object):
                 **{'parameter': 'anything'}
             )
             fu
+
+
+# transformers that keep something from the data in fit
+FITTED_TRANSFORMERS = [
+    GroupByImputer('mean'),
+    OverMissingThresholdDropper(.5),
+    SingleValueAboveThresholdDropper(.9),
+    SingleValueDropper(),
+    DummyCreator(),
+    ColumnValidator(),
+    BoxCoxTransformer(),
+    InteractionCreator(['a'], ['c']),
+    StandardScaler(),
+    ColumnNameCleaner(),
+    PolynomialFeatures(),
+    TypeExtractor('numeric'),
+    SklearnPandasWrapper(MinMaxScaler())
+]
+
+# transformers that only depend on their parameters
+OTHER_TRANSFORMERS = [
+    MissingValueFiller(0),
+    ValueReplacer({'a': {2: 3}}),
+    FactorLimiter({'a': {'factors': [2], 'default': 3}}),
+    ColumnExtractor(['a']),
+    ColumnDropper(['a']),
+    TextContainsDummyExtractor(
+        {'text': {'b': [{'pattern': 'x', 'kwargs': {}}]}}),
+    BitwiseOperator('or', {'b': ['a', 'c']}),
+    ContinuousFeatureBinner('a', [0, 5, 10]),
+    GenericTransformer(pd.DataFrame.abs),
+    MissingColumnsReplacer(['b'], 0)
+]
+
+
+def get_name(transformer):
+    return type(transformer).__name__
+
+
+class TestPipeline(object):
+
+    @pytest.mark.parametrize(
+        'prep', FITTED_TRANSFORMERS + OTHER_TRANSFORMERS, ids=get_name)
+    def test_last_step(self, prep, full_data_numeric):
+        # Test that a Pipeline can end with each transformer
+        if get_name(prep) == 'TextContainsDummyExtractor':
+            full_data_numeric['text'] = 'x'
+        pipeline = make_pipeline(prep)
+        expected = pipeline.fit_transform(full_data_numeric)
+        result = pipeline.transform(full_data_numeric)
+        tm.assert_frame_equal(result, expected)
+
+    @pytest.mark.parametrize('prep', FITTED_TRANSFORMERS, ids=get_name)
+    def test_not_fitted_error(self, prep):
+        # Test that transformers aren't considered to be fitted before fit
+        prep = type(prep)(**prep.get_params(deep=False))
+        with pytest.raises(NotFittedError):
+            check_is_fitted(prep)

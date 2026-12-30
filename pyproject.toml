@@ -66,6 +66,13 @@ include = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# fail when sktutor itself uses something that is deprecated
+filterwarnings = [
+    "error::FutureWarning:sktutor",
+    "error::DeprecationWarning:sktutor",
+    # only given by pandas 1, and we handle the change in pandas 2
+    "ignore:Dropping invalid columns:FutureWarning",
+]
 
 [tool.coverage.run]
 branch = true

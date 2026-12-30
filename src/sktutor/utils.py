@@ -1,4 +1,7 @@
 # -*- coding: utf-8 -*-
+from numbers import Number
+import numpy as np
+import pandas as pd
 
 
 class dict_with_default(dict):
@@ -79,3 +82,97 @@ def bitwise_not(frame):
     :type frame: DataFrame
     """
     return ~frame.astype('bool')
+
+
+def has_numbers(series):
+    """Returns whether a Series only has numbers or booleans, other than
+    missing values.  They can be stored in an object column.
+
+    :param series: the data to check
+    :type series: pandas Series
+    """
+    if series.dtype == 'object':
+        return pd.api.types.infer_dtype(series, skipna=True) in [
+            'integer', 'floating', 'mixed-integer-float', 'decimal', 'boolean']
+    return (pd.api.types.is_numeric_dtype(series)
+            or pd.api.types.is_timedelta64_dtype(series))
+
+
+def is_compatible(series, value):
+    """Returns whether a value can be kept in a Series without changing the
+    dtype to object.
+
+    :param series: the data that the value will be added to
+    :type series: pandas Series
+    :param value: a single value, or a Series that came from the same data
+    """
+    if isinstance(value, pd.Series):
+        return True
+    elif str(series.dtype) == 'str':
+        return isinstance(value, str)
+    elif isinstance(series.dtype, np.dtype) and series.dtype.kind in 'iuf':
+        return (isinstance(value, Number)
+                and not isinstance(value, (bool, np.bool_)))
+    return True
+
+
+def fill_missing_series(series, value):
+    """Returns a Series with missing values filled.  An object column is
+    converted to a more specific dtype when possible, which pandas stopped
+    doing in version 3.
+
+    :param series: the data to fill
+    :type series: pandas Series
+    :param value: the value to fill with, or a Series of values with the same
+                  index
+    """
+    missing = series.isnull()
+    if isinstance(value, pd.Series):
+        missing = missing & value.notnull()
+    if not missing.any():
+        return series
+
+    if series.dtype == 'object' or not is_compatible(series, value):
+        filled = series.astype('object')
+        if isinstance(value, pd.Series):
+            filled[missing] = value[missing].tolist()
+        else:
+            filled[missing] = value
+    else:
+        filled = series.fillna(value)
+
+    if filled.dtype == 'object':
+        inferred = filled.infer_objects()
+        # leave text as an object if it started that way
+        if not (series.dtype == 'object'
+                and pd.api.types.infer_dtype(inferred) == 'string'):
+            filled = inferred
+    return filled
+
+
+def fill_missing(X, value):
+    """Returns a DataFrame with missing values filled, with the same dtypes for
+    all versions of pandas.
+
+    :param X: the data to fill
+    :type X: pandas DataFrame
+    :param value: the value to fill with, or a dictionary or Series with a
+                  value for each column.  Columns without a value aren't filled
+    """
+    if not isinstance(X, pd.DataFrame) or isinstance(value, pd.DataFrame):
+        return X.fillna(value)
+    if X.shape[1] == 0:
+        return X.copy()
+
+    series_list = []
+    for i, col in enumerate(X.columns):
+        series = X.iloc[:, i]
+        if isinstance(value, (dict, pd.Series)):
+            if col in value and pd.notnull(value[col]):
+                series = fill_missing_series(series, value[col])
+        else:
+            series = fill_missing_series(series, value)
+        series_list.append(series)
+    filled = pd.concat(series_list, axis=1)
+    filled.columns = X.columns
+    return filled
