@@ -4,18 +4,15 @@ sktutor
 
 
 .. image:: https://img.shields.io/pypi/v/sktutor.svg
-        :target: https://pypi.python.org/pypi/sktutor
+        :target: https://pypi.org/project/sktutor/
 
-.. image:: https://img.shields.io/travis/dfd/sktutor.svg
-        :target: https://app.travis-ci.com/github/dfd/sktutor
+.. image:: https://github.com/dfd/sktutor/actions/workflows/ci.yml/badge.svg?branch=master
+        :target: https://github.com/dfd/sktutor/actions/workflows/ci.yml
+        :alt: CI Status
 
 .. image:: https://readthedocs.org/projects/sktutor/badge/?version=latest
         :target: https://sktutor.readthedocs.io/en/latest/?badge=latest
         :alt: Documentation Status
-
-.. image:: https://codecov.io/gh/dfd/sktutor/branch/master/graph/badge.svg
-        :target: https://codecov.io/gh/dfd/sktutor
-        :alt: Code Coverage Status
 
 
 sktutor helps your machines learn.
@@ -23,6 +20,8 @@ sktutor helps your machines learn.
 
 * Free software: BSD license
 * Documentation: https://sktutor.readthedocs.io.
+* Works with Python 3.9 to 3.15, scikit-learn 1.0 to 1.10, and pandas 1.3 to
+  3.1.
 
 
 Features
