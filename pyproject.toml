@@ -1,0 +1,101 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sktutor"
+version = "0.3.0"
+description = "sktutor helps your machines learn."
+readme = "README.rst"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Dave Decker", email = "dave.decker@gmail.com" },
+]
+keywords = ["sktutor", "scikit-learn", "pandas", "machine learning"]
+requires-python = ">=3.9"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Natural Language :: English",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+]
+dependencies = [
+    "numpy>=1.21",
+    "scipy>=1.7",
+    "pandas>=1.3",
+    "scikit-learn>=1.0",
+    "patsy>=0.5.2",
+]
+
+[project.urls]
+Homepage = "https://github.com/dfd/sktutor"
+Documentation = "https://sktutor.readthedocs.io"
+Issues = "https://github.com/dfd/sktutor/issues"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-cov>=5",
+    "ruff>=0.17",
+    "ty>=1.5",
+]
+docs = [
+    "sphinx>=7.4",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sktutor"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/tests",
+    "/docs",
+    "/AUTHORS.rst",
+    "/CONTRIBUTING.rst",
+    "/HISTORY.rst",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# fail when sktutor itself uses something that is deprecated
+filterwarnings = [
+    "error::FutureWarning:sktutor",
+    "error::DeprecationWarning:sktutor",
+    # only given by pandas 1, and we handle the change in pandas 2
+    "ignore:Dropping invalid columns:FutureWarning",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["sktutor"]
+
+[tool.coverage.report]
+show_missing = true
+
+# Only used for linting. Don't run "ruff format", which would restyle the code.
+[tool.ruff]
+line-length = 79
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+
+[tool.ty.src]
+include = ["src"]
+
+[tool.ty.rules]
+# transform doesn't use the "copy" argument from scikit-learn's version
+incompatible-method-override = "ignore"
+
+[tool.ty.analysis]
+# patsy builds its list of functions when it is imported
+allowed-unresolved-imports = ["patsy.**"]

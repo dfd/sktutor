@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # setup-uv doesn't have tags for major versions, such as v10
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: make lint
+      - run: make typecheck
+      - run: make docs
+      - run: make build
+
+  test:
+    name: test (${{ matrix.row }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # versions for each row are in scripts/test_env.sh
+        row:
+          - oldest
+          - baseline
+          - py311
+          - py39-newest
+          - py310-newest
+          - py312
+          - py313
+          - py314
+          - newest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          cache-suffix: ${{ matrix.row }}
+      - run: make test-row-${{ matrix.row }}

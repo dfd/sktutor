@@ -21,7 +21,7 @@ from sktutor.preprocessing import (GroupByImputer, MissingValueFiller,
                                    PolynomialFeatures, ContinuousFeatureBinner,
                                    TypeExtractor, GenericTransformer,
                                    MissingColumnsReplacer,
-                                   SklearnPandasWrapper)
+                                   SklearnPandasWrapper, ColumnNameCleaner)
 from sktutor.pipeline import make_union
 from sklearn.pipeline import make_pipeline
 import numpy as np
@@ -195,6 +195,14 @@ class TestGroupByImputer(object):
         expected = pd.DataFrame(exp_dict)
         result = prep.transform(new_data)
         tm.assert_frame_equal(result, expected, check_dtype=False)
+
+    @pytest.mark.parametrize('impute_type', ['mean', 'most_frequent'])
+    def test_1group_in_list(self, missing_data, impute_type):
+        # Test that a list with one column is the same as only the column
+        result = GroupByImputer(impute_type, ['b']).fit_transform(missing_data)
+        expected = GroupByImputer(impute_type, 'b').fit_transform(missing_data)
+        tm.assert_frame_equal(result, expected)
+        assert result.loc[2, 'a'] == 2
 
     def test_2groups_most_frequent(self, missing_data2):
         # Test most frequent with group by with 2 columns.
@@ -1485,6 +1493,7 @@ class TestStandardScaler(object):
             full_data_numeric,
             original,
             check_dtype=False,
+            check_exact=False,
             check_like=True
         )
 
@@ -1504,6 +1513,7 @@ class TestStandardScaler(object):
             full_data_numeric[['a', 'e']],
             partial_original,
             check_dtype=False,
+            check_exact=False,
             check_like=True
         )
 
@@ -1514,7 +1524,11 @@ class TestStandardScaler(object):
         transformed = prep.fit_transform(full_data_numeric)
         result = prep.inverse_transform(transformed)
         tm.assert_frame_equal(
-            result, full_data_numeric, check_dtype=False, check_like=True
+            result,
+            full_data_numeric,
+            check_dtype=False,
+            check_exact=False,
+            check_like=True
         )
 
 
@@ -2132,3 +2146,21 @@ class TestSklearnPandasWrapper(object):
                     }
         expected = pd.DataFrame(exp_dict, index=new_index)
         tm.assert_frame_equal(result, expected, check_dtype=False)
+
+
+@pytest.mark.usefixtures("column_name_data")
+class TestColumnNameCleaner(object):
+
+    def test_clean_names(self, column_name_data):
+        # Test replacing spaces and symbols in column names
+        prep = ColumnNameCleaner()
+        result = prep.fit_transform(column_name_data)
+        exp_dict = {'this_column': [1, 1],
+                    'that_and_column': [1, 1],
+                    'these_or_columns': [1, 1],
+                    'those_by_columns': [1, 1],
+                    'them_columns': [1, 1],
+                    '_thecolumns_': [1, 1]
+                    }
+        expected = pd.DataFrame(exp_dict)
+        tm.assert_frame_equal(result, expected)

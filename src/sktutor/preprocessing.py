@@ -6,7 +6,8 @@ from sklearn.preprocessing import (
     PolynomialFeatures as SkPolynomialFeatures
 )
 import numpy as np
-from sktutor.utils import dict_with_default, dict_default, bitwise_operator
+from sktutor.utils import (dict_with_default, dict_default, bitwise_operator,
+                           has_numbers, fill_missing, fill_missing_series)
 from scipy import stats
 from patsy import dmatrix
 import re
@@ -25,9 +26,7 @@ def mode(x):
     vc = x.value_counts()
     if len(vc) > 0:
         index_names = vc.index.names
-        vc = pd.DataFrame(vc)
-        vc.columns = ['counts']
-        vc = vc.reset_index()
+        vc = vc.rename_axis('index').reset_index(name='counts')
         # sort to keep consistent output
         vc = vc.sort_values(['counts', 'index'], ascending=[False, True])
         vc = vc.set_index(['index'])
@@ -37,7 +36,25 @@ def mode(x):
         return None
 
 
-class GroupByImputer(BaseEstimator, TransformerMixin):
+class BaseTransformer(TransformerMixin, BaseEstimator):
+    """Base class for the transformers in this module.  Subclasses that learn
+    from the data in ``fit`` set ``_fitted_attribute`` to the name of the
+    attribute where the result is kept, so that scikit-learn can tell if they
+    have been fitted.
+    """
+
+    _fitted_attribute = None
+
+    def __sklearn_is_fitted__(self):
+        """Used by scikit-learn to check if a ``Pipeline`` has been fitted.
+
+        :rtype: boolean
+        """
+        return (self._fitted_attribute is None
+                or hasattr(self, self._fitted_attribute))
+
+
+class GroupByImputer(BaseTransformer):
     """Imputes Missing Values by Group with specified function. If a ``group``
     parameter is given, it can be the name of any function which can be passed
     to the ``agg`` function of a pandas ``GroupBy`` object.  If a ``group``
@@ -54,12 +71,13 @@ class GroupByImputer(BaseEstimator, TransformerMixin):
     :type group: string or list of strings
     """
 
+    _fitted_attribute = 'mapper'
+    # functions that are only applied to columns with numeric dtypes
+    _numeric_types = ['mean', 'median', 'sum', 'prod', 'std', 'var', 'sem']
+
     def __init__(self, impute_type, group=None):
         self.group = group
-        if impute_type == 'most_frequent':
-            self.impute_type = mode
-        else:
-            self.impute_type = impute_type
+        self.impute_type = impute_type
 
     def fit(self, X, y=None):
         """Fit the imputer on X
@@ -68,20 +86,59 @@ class GroupByImputer(BaseEstimator, TransformerMixin):
         :type X: pandas DataFrame
         :rtype: Returns self.
         """
-        if self.group:
-            self.mapper = X.groupby(self.group).agg(self.impute_type).to_dict()
-        elif self.impute_type == mode:
-            self.mapper = X.mode().iloc[0, :].to_dict()
+        if self.impute_type == 'most_frequent':
+            impute_type = mode
         else:
-            if self.impute_type == 'median':
-                self.mapper = X.median().to_dict()
-            elif self.impute_type == 'mean':
-                self.mapper = X.mean().to_dict()
-            else:
-                raise ValueError(("Can only use 'most_frequent', 'median',"
-                                  "or 'mean' impute_types without 'group'"
-                                  "specified."))
+            impute_type = self.impute_type
+
+        if self.group:
+            self.mapper = self._get_group_mapper(X, impute_type)
+        elif impute_type == mode:
+            self.mapper = X.mode().iloc[0, :].to_dict()
+        elif impute_type in ['median', 'mean']:
+            self.mapper = {}
+            for col in X.columns:
+                if has_numbers(X[col]):
+                    series = X[col]
+                    if series.dtype in ['object', 'bool']:
+                        series = series.astype('float64')
+                    self.mapper[col] = series.agg(impute_type)
+        else:
+            raise ValueError(("Can only use 'most_frequent', 'median',"
+                              "or 'mean' impute_types without 'group'"
+                              "specified."))
         return self
+
+    def _get_group_mapper(self, X, impute_type):
+        """get the value to impute for each column and group.  Columns that
+        can't be used with the ``impute_type`` are left out.
+
+        :param X: The input data.
+        :type X: pandas DataFrame
+        :param impute_type: The function to apply to each group.
+        :type impute_type: string or callable
+        :rtype: A dictionary mapping columns to dictionaries that map groups to
+                values.
+        """
+        group = self.group if isinstance(self.group, list) else [self.group]
+        cols = [col for col in X.columns if col not in group]
+        if impute_type in self._numeric_types:
+            cols = [col for col in cols
+                    if pd.api.types.is_numeric_dtype(X[col])]
+        elif impute_type in ['min', 'max']:
+            # text with missing values couldn't be compared before pandas 3
+            cols = [col for col in cols
+                    if str(X[col].dtype) != 'str' or X[col].notnull().all()]
+
+        groups = X.groupby(self.group, observed=True)
+        mapper = {}
+        for col in cols:
+            try:
+                mapper[col] = groups[col].agg(impute_type).to_dict()
+            except TypeError:
+                # the function doesn't work with this type of data
+                continue
+        return mapper
 
     def _get_value_from_map(self, x, col):
         """get a value from the mapper, for a given column and a ``pandas
@@ -97,7 +154,8 @@ class GroupByImputer(BaseEstimator, TransformerMixin):
         try:
             key = x[self.group]
             if isinstance(key, pd.Series):
-                key = tuple(key)
+                # groups aren't tuples when there is only one column
+                key = tuple(key) if len(key) > 1 else key.iloc[0]
             return self.mapper[col][key]
         except KeyError:
             return np.nan
@@ -112,14 +170,14 @@ class GroupByImputer(BaseEstimator, TransformerMixin):
         X = X.copy()
         if self.group:
             for col in self.mapper.keys():
-                X[col] = X[col].fillna(X.apply(
+                X[col] = fill_missing_series(X[col], X.apply(
                     lambda x: self._get_value_from_map(x, col), axis=1))
         else:
-            X = X.fillna(pd.Series(self.mapper))
+            X = fill_missing(X, self.mapper)
         return X
 
 
-class MissingValueFiller(BaseEstimator, TransformerMixin):
+class MissingValueFiller(BaseTransformer):
     """Fill missing values with a specified value.  Should only be used with
     columns of similar dtypes.
 
@@ -145,17 +203,19 @@ class MissingValueFiller(BaseEstimator, TransformerMixin):
         :type X: pandas DataFrame
         :rtype: A ``DataFrame`` with eligible missing values filled.
         """
-        X = X.fillna(self.value)
+        X = fill_missing(X, self.value)
         return X
 
 
-class OverMissingThresholdDropper(BaseEstimator, TransformerMixin):
+class OverMissingThresholdDropper(BaseTransformer):
     """Drop columns with more missing data than a given threshold.
 
     :param threshold: Maximum portion of missing data that is acceptable.  Must
                       be within the interval [0,1]
     :type threshold: float
     """
+
+    _fitted_attribute = 'cols_to_drop'
 
     def __init__(self, threshold):
         if threshold > 1 or threshold < 0:
@@ -187,7 +247,7 @@ class OverMissingThresholdDropper(BaseEstimator, TransformerMixin):
         return X
 
 
-class ValueReplacer(BaseEstimator, TransformerMixin):
+class ValueReplacer(BaseTransformer):
     """Replaces Values in each column according to a nested dictionary.
     ``inverse_mapper`` is probably more intuitive for when one value replaces
     many values.  Only one of ``inverse_mapper`` or ``mapper`` can be used.
@@ -215,12 +275,23 @@ class ValueReplacer(BaseEstimator, TransformerMixin):
     """
 
     def __init__(self, mapper=None, inverse_mapper=None):
+        self.mapper = mapper
         self.inverse_mapper = inverse_mapper
-        if inverse_mapper and mapper:
+        # check the parameters
+        self._get_mapper()
+
+    def _get_mapper(self):
+        """get the mapper to use from either ``mapper`` or ``inverse_mapper``.
+
+        :rtype: A dictionary mapping columns to dictionaries, which return the
+                key for values that aren't replaced.
+        """
+        mapper = self.mapper
+        if self.inverse_mapper and mapper:
             raise ValueError("Cannot use both a mapper and inverse_mapper.")
-        elif inverse_mapper:
+        elif self.inverse_mapper:
             mapper = {}
-            for k, d in inverse_mapper.items():
+            for k, d in self.inverse_mapper.items():
                 map2 = {}
                 for key, value in d.items():
                     for string in value:
@@ -229,8 +300,7 @@ class ValueReplacer(BaseEstimator, TransformerMixin):
         elif not mapper:
             raise ValueError("Must initialize with either mapper or "
                              "inverse_mapper.")
-        mapper = {key: dict_default(value) for key, value in mapper.items()}
-        self.mapper = mapper
+        return {key: dict_default(value) for key, value in mapper.items()}
 
     def fit(self, X, y=None):
         """Fit the value replacer on X.  Checks that all columns in mapper are
@@ -240,10 +310,11 @@ class ValueReplacer(BaseEstimator, TransformerMixin):
         :type X: pandas DataFrame
         :rtype: Returns self.
         """
-        if len(set(self.mapper.keys()) - set(X.columns)) > 0:
+        mapper = self._get_mapper()
+        if len(set(mapper.keys()) - set(X.columns)) > 0:
             raise ValueError("Mapper contains columns not found in input"
                              "data: " +
-                             ', '.join(set(self.mapper.keys())
+                             ', '.join(set(mapper.keys())
                                        - set(X.columns)))
         return self
 
@@ -256,12 +327,12 @@ class ValueReplacer(BaseEstimator, TransformerMixin):
         :rtype: A ``DataFrame`` with old values mapped to new values.
         """
         X = X.copy(deep=True)
-        for col in self.mapper.keys():
-            X[col] = X[col].map(self.mapper[col])
+        for col, val in self._get_mapper().items():
+            X[col] = X[col].map(val)
         return X
 
 
-class FactorLimiter(BaseEstimator, TransformerMixin):
+class FactorLimiter(BaseTransformer):
     """For each named column, it limits factors to a list of acceptable values.
     Non-comforming factors, including missing values, are replaced by a default
     value.
@@ -282,14 +353,24 @@ class FactorLimiter(BaseEstimator, TransformerMixin):
 
     def __init__(self, factors_per_column=None):
         self.factors_per_column = factors_per_column
+        self.mapper = self._get_mapper()
+
+    def _get_mapper(self):
+        """get the mapper to use from ``factors_per_column``.
+
+        :rtype: A dictionary mapping columns to dictionaries, which return the
+                default for values that aren't in the list of factors.
+        """
+        if self.factors_per_column is None:
+            raise ValueError("Must initialize with factors_per_column.")
         mapper = {}
-        for col, specs in factors_per_column.items():
+        for col, specs in self.factors_per_column.items():
             # new_dict = dict_factory('new_dict', specs['default'])
             translation = {factor: factor for factor in specs['factors']}
             new_dict = dict_with_default(specs['default'], translation)
             # mapper[col] = new_dict(translation)
             mapper[col] = new_dict
-        self.mapper = mapper
+        return mapper
 
     def fit(self, X, y=None):
         """Fit the factor limiter on X.  Checks that all columns in
@@ -299,6 +380,7 @@ class FactorLimiter(BaseEstimator, TransformerMixin):
         :type X: pandas DataFrame
         :rtype: Returns self.
         """
+        self.mapper = self._get_mapper()
         if len(set(self.mapper.keys()) - set(X.columns)) > 0:
             raise ValueError("factors_per_column contains keys not found in "
                              "DataFrame columns:" ', '.join(
@@ -318,7 +400,7 @@ class FactorLimiter(BaseEstimator, TransformerMixin):
         return X
 
 
-class SingleValueAboveThresholdDropper(BaseEstimator, TransformerMixin):
+class SingleValueAboveThresholdDropper(BaseTransformer):
     """Removes columns with a single value representing a higher percentage
     of values than a given threshold
 
@@ -327,6 +409,8 @@ class SingleValueAboveThresholdDropper(BaseEstimator, TransformerMixin):
     :param dropna: If True, do not consider NaN as a value
     :type dropna: boolean
     """
+
+    _fitted_attribute = 'cols_to_drop'
 
     def __init__(self, threshold=1, dropna=True):
         if threshold > 1 or threshold < 0:
@@ -360,12 +444,14 @@ class SingleValueAboveThresholdDropper(BaseEstimator, TransformerMixin):
         return X
 
 
-class SingleValueDropper(BaseEstimator, TransformerMixin):
+class SingleValueDropper(BaseTransformer):
     """Drop columns with only one unique value
 
     :param dropna: If True, do not consider NaN as a value
     :type dropna: boolean
     """
+
+    _fitted_attribute = 'cols_to_drop'
 
     def __init__(self, dropna=True):
         self.dropna = dropna
@@ -400,7 +486,7 @@ class SingleValueDropper(BaseEstimator, TransformerMixin):
         return X
 
 
-class ColumnExtractor(BaseEstimator, TransformerMixin):
+class ColumnExtractor(BaseTransformer):
     """Extract a list of columns from a ``DataFrame``.
 
     :param col: A list of columns to extract from the ``DataFrame``
@@ -432,7 +518,7 @@ class ColumnExtractor(BaseEstimator, TransformerMixin):
         return pd.DataFrame(X[self.col])
 
 
-class ColumnDropper(BaseEstimator, TransformerMixin):
+class ColumnDropper(BaseTransformer):
     """Drop a list of columns from a ``DataFrame``.
 
     :param col: A list of columns to extract from the ``DataFrame``
@@ -464,7 +550,7 @@ class ColumnDropper(BaseEstimator, TransformerMixin):
         return X.drop(self.col, axis=1)
 
 
-class DummyCreator(BaseEstimator, TransformerMixin):
+class DummyCreator(BaseTransformer):
     """Create dummy variables from categorical variables.
 
     :param dummy_na: Add a column to indicate NaNs, if False NaNs are ignored.
@@ -474,17 +560,37 @@ class DummyCreator(BaseEstimator, TransformerMixin):
     :type drop_first: boolean
     """
 
+    _fitted_attribute = 'columns'
+
     def __init__(self, **kwargs):
         self.kwargs = kwargs
 
+    def get_params(self, deep=True):
+        """Get the parameters, which scikit-learn can't find on its own since
+        they are given as ``kwargs``.
+
+        :param deep: Not used, since no parameters are transformers.
+        :type deep: boolean
+        :rtype: A dictionary of parameter names and values.
+        """
+        return self.kwargs.copy()
+
+    def set_params(self, **params):
+        """Set parameters by name.
+
+        :rtype: Returns self.
+        """
+        self.kwargs = {**self.kwargs, **params}
+        return self
+
     def _get_dummies(self, X, fit):
-        if fit:
-            return pd.get_dummies(X, **self.kwargs)
-        else:
-            new_kwargs = self.kwargs.copy()
-            if 'drop_first' in self.kwargs:
-                del new_kwargs['drop_first']
-            return pd.get_dummies(X, **new_kwargs)
+        new_kwargs = self.kwargs.copy()
+        if new_kwargs.get('dtype') is None:
+            # the default changed to bool in pandas 2
+            new_kwargs['dtype'] = np.uint8
+        if not fit and 'drop_first' in self.kwargs:
+            del new_kwargs['drop_first']
+        return pd.get_dummies(X, **new_kwargs)
 
     def _fit(self, X):
         X = self._get_dummies(X, fit=True)
@@ -532,12 +638,14 @@ class DummyCreator(BaseEstimator, TransformerMixin):
         return X
 
 
-class ColumnValidator(BaseEstimator, TransformerMixin):
+class ColumnValidator(BaseTransformer):
     """Ensure that the transformed dataset has the same columns and order as
     the original fit dataset. Could be useful to check at the beginning and
     end of pipelines.
 
     """
+
+    _fitted_attribute = 'columns'
 
     def fit(self, X, y=None, **fit_params):
         """Fit the validator on X.
@@ -567,7 +675,7 @@ class ColumnValidator(BaseEstimator, TransformerMixin):
         return pd.DataFrame(X[self.columns], index=X.index)
 
 
-class TextContainsDummyExtractor(BaseEstimator, TransformerMixin):
+class TextContainsDummyExtractor(BaseTransformer):
     """Extract one or more dummy variables based on whether one or more text
     columns contains one or more strings.
 
@@ -628,16 +736,17 @@ class TextContainsDummyExtractor(BaseEstimator, TransformerMixin):
             for new_col, terms in val.items():
                 series_list = []
                 for term in terms:
+                    # missing text doesn't contain the pattern
+                    kwargs = {'na': False, **term['kwargs']}
                     series_list.append(
-                        X[old_col].str.contains(term['pattern'],
-                                                **term['kwargs'])
+                        X[old_col].str.contains(term['pattern'], **kwargs)
                     )
                 X[new_col] = bitwise_operator(
                     pd.DataFrame(series_list).transpose(), 'or').astype(int)
         return X
 
 
-class BitwiseOperator(BaseEstimator, TransformerMixin):
+class BitwiseOperator(BaseTransformer):
     """Apply a bitwise operator ``&`` or ``|`` to a list of columns.
 
     :param mapper: A mapping from new columns which will be defined by applying
@@ -690,13 +799,15 @@ class BitwiseOperator(BaseEstimator, TransformerMixin):
         return X
 
 
-class BoxCoxTransformer(BaseEstimator, TransformerMixin):
+class BoxCoxTransformer(BaseTransformer):
     """Create BoxCox Transformations on all columns.
 
     :param adder: the amount to add to each column before the BoxCox
                   transformation
     :type adder: numeric
     """
+
+    _fitted_attribute = 'lambdas'
 
     def __init__(self, adder=0):
         self.adder = adder
@@ -737,12 +848,13 @@ class BoxCoxTransformer(BaseEstimator, TransformerMixin):
         :type X: pandas DataFrame
         :rtype: A ``DataFrame`` with specified columns.
         """
+        X = X.copy()
         for col in self.lambdas:
             X[col] = stats.boxcox(X[col] + self.adder, self.lambdas[col])
         return X
 
 
-class InteractionCreator(BaseEstimator, TransformerMixin):
+class InteractionCreator(BaseTransformer):
     """Creates interactions across columns of a ``DataFrame``
 
     :param columns1: first list of columns to create interactions with each of
@@ -752,6 +864,9 @@ class InteractionCreator(BaseEstimator, TransformerMixin):
                      the second list of columns
     :type columns2: list of strings
     """
+
+    _fitted_attribute = 'formula'
+
     def __init__(self, columns1, columns2):
         self.columns1 = columns1
         self.columns2 = columns2
@@ -789,11 +904,21 @@ class InteractionCreator(BaseEstimator, TransformerMixin):
 
 class StandardScaler(ScikitStandardScaler):
     """Standardize features by removing mean and scaling to unit variance
+
+    :param columns: The columns to standardize. All columns are used if None.
+    :type columns: list of strings
+    :param copy: See the scikit-learn ``StandardScaler``.
+    :type copy: boolean
+    :param with_mean: If True, center the data before scaling.
+    :type with_mean: boolean
+    :param with_std: If True, scale the data to unit variance.
+    :type with_std: boolean
     """
 
-    def __init__(self, columns=None, **kwargs):
+    def __init__(self, columns=None, *, copy=True, with_mean=True,
+                 with_std=True):
         self.columns = columns
-        super().__init__(**kwargs)
+        super().__init__(copy=copy, with_mean=with_mean, with_std=with_std)
 
     def fit(self, X, y=None,  **fit_params):
         """Fit the transformer on X.
@@ -853,7 +978,7 @@ class StandardScaler(ScikitStandardScaler):
         X = X.copy()
         # insert dummy columns into df if not provided
         if partial_cols is not None:
-            for col in self.columns:
+            for col in self.columns:  # ty: ignore[not-iterable]
                 if col not in X.columns:
                     X[col] = 0
 
@@ -893,7 +1018,7 @@ class StandardScaler(ScikitStandardScaler):
         X = X.copy()
         # insert dummy columns into df if not provided
         if partial_cols is not None:
-            for col in self.columns:
+            for col in self.columns:  # ty: ignore[not-iterable]
                 if col not in X.columns:
                     X[col] = 0
 
@@ -924,10 +1049,12 @@ class StandardScaler(ScikitStandardScaler):
         return X
 
 
-class ColumnNameCleaner(BaseEstimator, TransformerMixin):
+class ColumnNameCleaner(BaseTransformer):
     """Replaces spaces and formula symbols in column names that conflict with
     patsy formula interpretation
     """
+
+    _fitted_attribute = 'columns'
 
     def fit(self, X, y=None, **fit_params):
         """Fit the transformer on X.
@@ -939,11 +1066,10 @@ class ColumnNameCleaner(BaseEstimator, TransformerMixin):
         matcher = re.compile(r'[^A-Z0-9_]', flags=re.IGNORECASE)
         self.columns = (X.columns
                         .str.strip()
-                        .str.replace('+', '_and_')
-                        .str.replace('*', '_by_')
-                        .str.replace('/', '_or_')
-                        .str.replace(matcher, '_'))
-        print(self.columns)
+                        .str.replace('+', '_and_', regex=False)
+                        .str.replace('*', '_by_', regex=False)
+                        .str.replace('/', '_or_', regex=False)
+                        .str.replace(matcher, '_', regex=True))
         return self
 
     def transform(self, X, **transform_params):
@@ -959,7 +1085,7 @@ class ColumnNameCleaner(BaseEstimator, TransformerMixin):
         return X
 
 
-class PolynomialFeatures(BaseEstimator, TransformerMixin):
+class PolynomialFeatures(BaseTransformer):
     """Creates polynomail features from inputs.
 
     :param degree: The degree of the polynomial
@@ -967,14 +1093,11 @@ class PolynomialFeatures(BaseEstimator, TransformerMixin):
     features that are products of at most degree distinct input features.
     """
 
+    _fitted_attribute = 'name_dict'
+
     def __init__(self, degree=2, interaction_only=False):
         self.degree = degree
         self.interaction_only = interaction_only
-        self.SkPolynomialFeatures = SkPolynomialFeatures(
-            degree=self.degree,
-            interaction_only=self.interaction_only,
-            include_bias=False
-        )
 
     def fit(self, X, y=None, **fit_params):
         """Fit the transformer on X.
@@ -984,6 +1107,11 @@ class PolynomialFeatures(BaseEstimator, TransformerMixin):
         :rtype: Returns self.
         """
         self.columns = X.columns
+        self.SkPolynomialFeatures = SkPolynomialFeatures(
+            degree=self.degree,
+            interaction_only=self.interaction_only,
+            include_bias=False
+        )
         self.SkPolynomialFeatures.fit(X.values)
 
         # get polynomial feature names
@@ -995,7 +1123,7 @@ class PolynomialFeatures(BaseEstimator, TransformerMixin):
         # for each polynomial feature name (x0, x1, etc)
         # map to df column name
         self.name_dict = OrderedDict()
-        for n in np.arange(0, self.SkPolynomialFeatures.n_features_in_):
+        for n in np.arange(0, len(self.columns)):
             self.name_dict[self.poly_feat[n]] = [self.columns[n]]
 
         # reverse OrderedDict to avoid name issues
@@ -1035,7 +1163,7 @@ class PolynomialFeatures(BaseEstimator, TransformerMixin):
         return X_transform
 
 
-class ContinuousFeatureBinner(BaseEstimator, TransformerMixin):
+class ContinuousFeatureBinner(BaseTransformer):
     """Creates bins for continuous features
 
     :param field: the continuous field for which to create bins
@@ -1082,6 +1210,12 @@ class ContinuousFeatureBinner(BaseEstimator, TransformerMixin):
             right=self.right_inclusive
         )
 
+        # keep labels like (0, 3], which pandas 3 converts to (0.0, 3.0] if
+        # any values aren't in a bin
+        X[str(self.field) + str('_GRP')] = (
+            X[str(self.field) + str('_GRP')].cat.rename_categories(str)
+        )
+
         # return labels as strings
         X[str(self.field) + str('_GRP')] = (
             X[str(self.field) + str('_GRP')].astype('str')
@@ -1090,23 +1224,27 @@ class ContinuousFeatureBinner(BaseEstimator, TransformerMixin):
         # label everything not in a bin as 'Other'
         X[str(self.field) + str('_GRP')] = (
             X[str(self.field) + str('_GRP')]
-            .replace('nan', np.NaN)
+            .replace('nan', np.nan)
             .fillna(value='Other')
         )
 
         return X
 
 
-class TypeExtractor(BaseEstimator, TransformerMixin):
+class TypeExtractor(BaseTransformer):
     """Returns dataframe with only specified field type
 
     :param type: desired type; either 'numeric' or 'categorical'
     :type type: string
     """
+
+    _fitted_attribute = 'selected_fields'
+
+
     def __init__(self, type):
         self.type = type
 
-    def fit(self, df, **fit_params):
+    def fit(self, df, y=None, **fit_params):
         """Fit the TypeExtractor on X.
 
         :param X: The input data.
@@ -1123,7 +1261,6 @@ class TypeExtractor(BaseEstimator, TransformerMixin):
             df = df[cat_cols]
             self.selected_fields = cat_cols
 
-        print('Selected fields: ' + str(self.selected_fields))
         return self
 
     def transform(self, df, **transform_params):
@@ -1137,7 +1274,7 @@ class TypeExtractor(BaseEstimator, TransformerMixin):
         return df
 
 
-class GenericTransformer(BaseEstimator, TransformerMixin):
+class GenericTransformer(BaseTransformer):
     """Generic transformer that applies user-defined function within
     pipeline framework. Arbitrary callable should only make transformations
     and does not store any fit() parameters. Lambda functions are not supported
@@ -1165,7 +1302,7 @@ class GenericTransformer(BaseEstimator, TransformerMixin):
         return self
 
 
-class MissingColumnsReplacer(BaseEstimator, TransformerMixin):
+class MissingColumnsReplacer(BaseTransformer):
     """Fill in missing columns to a DataFrame
     :param cols: The expected list of columns.
     :param value: The value to fill the new columns with by default
@@ -1192,17 +1329,20 @@ class MissingColumnsReplacer(BaseEstimator, TransformerMixin):
         new_cols = sorted(list(set(self.cols) - set(X.columns)))
         for col in new_cols:
             X[col] = np.nan
-        X.loc[:, new_cols] = X[new_cols].fillna(self.value)
+        if new_cols:
+            X[new_cols] = fill_missing(X[new_cols], self.value)
         return X
 
 
-class SklearnPandasWrapper(BaseEstimator, TransformerMixin):
+class SklearnPandasWrapper(BaseTransformer):
     """Wrap a scikit-learn Transformer with a pandas-friendly version that
     keeps columns and row indices in place.  Will only work for Transformers
     that do not add or change the order of columns.
     :param transformer: The scikit-learn compatible Transformer object.
     :type transformer: sklearn Transformer
     """
+
+    _fitted_attribute = 'columns'
 
     def __init__(self, transformer):
         self.transformer = transformer
@@ -1214,7 +1354,6 @@ class SklearnPandasWrapper(BaseEstimator, TransformerMixin):
         :rtype: Returns self.
         """
         self.columns = X.columns
-        print(self.columns)
         self.transformer.fit(X, y)
         return self
 

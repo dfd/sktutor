@@ -9,6 +9,7 @@ Contents:
    readme
    installation
    usage
+   sktutor
    contributing
    authors
    history

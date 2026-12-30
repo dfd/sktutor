@@ -12,8 +12,8 @@ sktutor\.preprocessing module
     :undoc-members:
     :show-inheritance:
 
-sktutor\.pipline module
------------------------------
+sktutor\.pipeline module
+------------------------
 
 .. automodule:: sktutor.pipeline
     :members:
