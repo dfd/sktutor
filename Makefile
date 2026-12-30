@@ -1,5 +1,5 @@
-.PHONY: clean clean-test clean-pyc clean-build lint typecheck test coverage \
-	docs build help
+.PHONY: clean clean-test clean-pyc clean-build lint typecheck test test-matrix \
+	coverage docs build help
 .DEFAULT_GOAL := help
 define BROWSER_PYSCRIPT
 import os, webbrowser, sys
@@ -19,6 +19,10 @@ for line in sys.stdin:
 		print("%-20s %s" % (target, help))
 endef
 export PRINT_HELP_PYSCRIPT
+# versions for each row are in scripts/test_env.sh
+ROWS := oldest baseline py311 py39-newest py310-newest py312 py313 py314 newest
+# number of rows to test at the same time
+JOBS ?= 4
 BROWSER := python3 -c "$$BROWSER_PYSCRIPT"
 
 help:
@@ -49,6 +53,13 @@ typecheck: ## check types with ty
 
 test: ## run tests quickly with the default Python
 	uv run pytest
+
+test-matrix: ## run tests on every supported set of versions
+	$(MAKE) --keep-going --jobs=$(JOBS) --output-sync=target \
+		$(addprefix test-row-,$(ROWS))
+
+test-row-%: # run tests on one row, such as test-row-oldest
+	scripts/test_env.sh $*
 
 coverage: ## check code coverage quickly with the default Python
 	uv run pytest --cov --cov-report=term --cov-report=html
