@@ -196,6 +196,14 @@ class TestGroupByImputer(object):
         result = prep.transform(new_data)
         tm.assert_frame_equal(result, expected, check_dtype=False)
 
+    @pytest.mark.parametrize('impute_type', ['mean', 'most_frequent'])
+    def test_1group_in_list(self, missing_data, impute_type):
+        # Test that a list with one column is the same as only the column
+        result = GroupByImputer(impute_type, ['b']).fit_transform(missing_data)
+        expected = GroupByImputer(impute_type, 'b').fit_transform(missing_data)
+        tm.assert_frame_equal(result, expected)
+        assert result.loc[2, 'a'] == 2
+
     def test_2groups_most_frequent(self, missing_data2):
         # Test most frequent with group by with 2 columns.
         prep = GroupByImputer('most_frequent', ['b', 'c'])

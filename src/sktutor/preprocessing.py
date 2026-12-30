@@ -154,7 +154,8 @@ class GroupByImputer(BaseTransformer):
         try:
             key = x[self.group]
             if isinstance(key, pd.Series):
-                key = tuple(key)
+                # groups aren't tuples when there is only one column
+                key = tuple(key) if len(key) > 1 else key.iloc[0]
             return self.mapper[col][key]
         except KeyError:
             return np.nan
@@ -847,6 +848,7 @@ class BoxCoxTransformer(BaseTransformer):
         :type X: pandas DataFrame
         :rtype: A ``DataFrame`` with specified columns.
         """
+        X = X.copy()
         for col in self.lambdas:
             X[col] = stats.boxcox(X[col] + self.adder, self.lambdas[col])
         return X
@@ -1068,7 +1070,6 @@ class ColumnNameCleaner(BaseTransformer):
                         .str.replace('*', '_by_', regex=False)
                         .str.replace('/', '_or_', regex=False)
                         .str.replace(matcher, '_', regex=True))
-        print(self.columns)
         return self
 
     def transform(self, X, **transform_params):
@@ -1243,7 +1244,7 @@ class TypeExtractor(BaseTransformer):
     def __init__(self, type):
         self.type = type
 
-    def fit(self, df, **fit_params):
+    def fit(self, df, y=None, **fit_params):
         """Fit the TypeExtractor on X.
 
         :param X: The input data.
@@ -1260,7 +1261,6 @@ class TypeExtractor(BaseTransformer):
             df = df[cat_cols]
             self.selected_fields = cat_cols
 
-        print('Selected fields: ' + str(self.selected_fields))
         return self
 
     def transform(self, df, **transform_params):
@@ -1354,7 +1354,6 @@ class SklearnPandasWrapper(BaseTransformer):
         :rtype: Returns self.
         """
         self.columns = X.columns
-        print(self.columns)
         self.transformer.fit(X, y)
         return self
 

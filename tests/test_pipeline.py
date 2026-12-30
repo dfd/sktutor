@@ -272,6 +272,20 @@ class TestPipeline(object):
         result = pipeline.transform(full_data_numeric)
         tm.assert_frame_equal(result, expected)
 
+    @pytest.mark.parametrize(
+        'prep', FITTED_TRANSFORMERS + OTHER_TRANSFORMERS, ids=get_name)
+    def test_input_not_changed(self, prep, full_data_numeric, capsys):
+        # Test that the data passed in isn't changed, and nothing is printed
+        if get_name(prep) == 'TextContainsDummyExtractor':
+            full_data_numeric['text'] = 'x'
+        expected = full_data_numeric.copy()
+        y = range(len(full_data_numeric))
+        prep.fit(full_data_numeric, y)
+        prep.transform(full_data_numeric)
+        prep.fit_transform(full_data_numeric, y)
+        tm.assert_frame_equal(full_data_numeric, expected)
+        assert capsys.readouterr().out == ''
+
     @pytest.mark.parametrize('prep', FITTED_TRANSFORMERS, ids=get_name)
     def test_not_fitted_error(self, prep):
         # Test that transformers aren't considered to be fitted before fit
