@@ -77,10 +77,7 @@ class GroupByImputer(BaseTransformer):
 
     def __init__(self, impute_type, group=None):
         self.group = group
-        if impute_type == 'most_frequent':
-            self.impute_type = mode
-        else:
-            self.impute_type = impute_type
+        self.impute_type = impute_type
 
     def fit(self, X, y=None):
         """Fit the imputer on X
@@ -89,39 +86,46 @@ class GroupByImputer(BaseTransformer):
         :type X: pandas DataFrame
         :rtype: Returns self.
         """
+        if self.impute_type == 'most_frequent':
+            impute_type = mode
+        else:
+            impute_type = self.impute_type
+
         if self.group:
-            self.mapper = self._get_group_mapper(X)
-        elif self.impute_type == mode:
+            self.mapper = self._get_group_mapper(X, impute_type)
+        elif impute_type == mode:
             self.mapper = X.mode().iloc[0, :].to_dict()
-        elif self.impute_type in ['median', 'mean']:
+        elif impute_type in ['median', 'mean']:
             self.mapper = {}
             for col in X.columns:
                 if has_numbers(X[col]):
                     series = X[col]
                     if series.dtype in ['object', 'bool']:
                         series = series.astype('float64')
-                    self.mapper[col] = series.agg(self.impute_type)
+                    self.mapper[col] = series.agg(impute_type)
         else:
             raise ValueError(("Can only use 'most_frequent', 'median',"
                               "or 'mean' impute_types without 'group'"
                               "specified."))
         return self
 
-    def _get_group_mapper(self, X):
+    def _get_group_mapper(self, X, impute_type):
         """get the value to impute for each column and group.  Columns that
         can't be used with the ``impute_type`` are left out.
 
         :param X: The input data.
         :type X: pandas DataFrame
+        :param impute_type: The function to apply to each group.
+        :type impute_type: string or callable
         :rtype: A dictionary mapping columns to dictionaries that map groups to
                 values.
         """
         group = self.group if isinstance(self.group, list) else [self.group]
         cols = [col for col in X.columns if col not in group]
-        if self.impute_type in self._numeric_types:
+        if impute_type in self._numeric_types:
             cols = [col for col in cols
                     if pd.api.types.is_numeric_dtype(X[col])]
-        elif self.impute_type in ['min', 'max']:
+        elif impute_type in ['min', 'max']:
             # text with missing values couldn't be compared before pandas 3
             cols = [col for col in cols
                     if str(X[col].dtype) != 'str' or X[col].notnull().all()]
@@ -130,7 +134,7 @@ class GroupByImputer(BaseTransformer):
         mapper = {}
         for col in cols:
             try:
-                mapper[col] = groups[col].agg(self.impute_type).to_dict()
+                mapper[col] = groups[col].agg(impute_type).to_dict()
             except TypeError:
                 # the function doesn't work with this type of data
                 continue
@@ -270,12 +274,23 @@ class ValueReplacer(BaseTransformer):
     """
 
     def __init__(self, mapper=None, inverse_mapper=None):
+        self.mapper = mapper
         self.inverse_mapper = inverse_mapper
-        if inverse_mapper and mapper:
+        # check the parameters
+        self._get_mapper()
+
+    def _get_mapper(self):
+        """get the mapper to use from either ``mapper`` or ``inverse_mapper``.
+
+        :rtype: A dictionary mapping columns to dictionaries, which return the
+                key for values that aren't replaced.
+        """
+        mapper = self.mapper
+        if self.inverse_mapper and mapper:
             raise ValueError("Cannot use both a mapper and inverse_mapper.")
-        elif inverse_mapper:
+        elif self.inverse_mapper:
             mapper = {}
-            for k, d in inverse_mapper.items():
+            for k, d in self.inverse_mapper.items():
                 map2 = {}
                 for key, value in d.items():
                     for string in value:
@@ -284,8 +299,7 @@ class ValueReplacer(BaseTransformer):
         elif not mapper:
             raise ValueError("Must initialize with either mapper or "
                              "inverse_mapper.")
-        mapper = {key: dict_default(value) for key, value in mapper.items()}
-        self.mapper = mapper
+        return {key: dict_default(value) for key, value in mapper.items()}
 
     def fit(self, X, y=None):
         """Fit the value replacer on X.  Checks that all columns in mapper are
@@ -295,10 +309,11 @@ class ValueReplacer(BaseTransformer):
         :type X: pandas DataFrame
         :rtype: Returns self.
         """
-        if len(set(self.mapper.keys()) - set(X.columns)) > 0:
+        mapper = self._get_mapper()
+        if len(set(mapper.keys()) - set(X.columns)) > 0:
             raise ValueError("Mapper contains columns not found in input"
                              "data: " +
-                             ', '.join(set(self.mapper.keys())
+                             ', '.join(set(mapper.keys())
                                        - set(X.columns)))
         return self
 
@@ -311,8 +326,8 @@ class ValueReplacer(BaseTransformer):
         :rtype: A ``DataFrame`` with old values mapped to new values.
         """
         X = X.copy(deep=True)
-        for col in self.mapper.keys():
-            X[col] = X[col].map(self.mapper[col])
+        for col, val in self._get_mapper().items():
+            X[col] = X[col].map(val)
         return X
 
 
@@ -337,14 +352,24 @@ class FactorLimiter(BaseTransformer):
 
     def __init__(self, factors_per_column=None):
         self.factors_per_column = factors_per_column
+        self.mapper = self._get_mapper()
+
+    def _get_mapper(self):
+        """get the mapper to use from ``factors_per_column``.
+
+        :rtype: A dictionary mapping columns to dictionaries, which return the
+                default for values that aren't in the list of factors.
+        """
+        if self.factors_per_column is None:
+            raise ValueError("Must initialize with factors_per_column.")
         mapper = {}
-        for col, specs in factors_per_column.items():
+        for col, specs in self.factors_per_column.items():
             # new_dict = dict_factory('new_dict', specs['default'])
             translation = {factor: factor for factor in specs['factors']}
             new_dict = dict_with_default(specs['default'], translation)
             # mapper[col] = new_dict(translation)
             mapper[col] = new_dict
-        self.mapper = mapper
+        return mapper
 
     def fit(self, X, y=None):
         """Fit the factor limiter on X.  Checks that all columns in
@@ -354,6 +379,7 @@ class FactorLimiter(BaseTransformer):
         :type X: pandas DataFrame
         :rtype: Returns self.
         """
+        self.mapper = self._get_mapper()
         if len(set(self.mapper.keys()) - set(X.columns)) > 0:
             raise ValueError("factors_per_column contains keys not found in "
                              "DataFrame columns:" ', '.join(
@@ -537,6 +563,24 @@ class DummyCreator(BaseTransformer):
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
+
+    def get_params(self, deep=True):
+        """Get the parameters, which scikit-learn can't find on its own since
+        they are given as ``kwargs``.
+
+        :param deep: Not used, since no parameters are transformers.
+        :type deep: boolean
+        :rtype: A dictionary of parameter names and values.
+        """
+        return self.kwargs.copy()
+
+    def set_params(self, **params):
+        """Set parameters by name.
+
+        :rtype: Returns self.
+        """
+        self.kwargs = {**self.kwargs, **params}
+        return self
 
     def _get_dummies(self, X, fit):
         new_kwargs = self.kwargs.copy()
@@ -858,11 +902,21 @@ class InteractionCreator(BaseTransformer):
 
 class StandardScaler(ScikitStandardScaler):
     """Standardize features by removing mean and scaling to unit variance
+
+    :param columns: The columns to standardize. All columns are used if None.
+    :type columns: list of strings
+    :param copy: See the scikit-learn ``StandardScaler``.
+    :type copy: boolean
+    :param with_mean: If True, center the data before scaling.
+    :type with_mean: boolean
+    :param with_std: If True, scale the data to unit variance.
+    :type with_std: boolean
     """
 
-    def __init__(self, columns=None, **kwargs):
+    def __init__(self, columns=None, *, copy=True, with_mean=True,
+                 with_std=True):
         self.columns = columns
-        super().__init__(**kwargs)
+        super().__init__(copy=copy, with_mean=with_mean, with_std=with_std)
 
     def fit(self, X, y=None,  **fit_params):
         """Fit the transformer on X.
@@ -922,7 +976,7 @@ class StandardScaler(ScikitStandardScaler):
         X = X.copy()
         # insert dummy columns into df if not provided
         if partial_cols is not None:
-            for col in self.columns:
+            for col in self.columns:  # ty: ignore[not-iterable]
                 if col not in X.columns:
                     X[col] = 0
 
@@ -962,7 +1016,7 @@ class StandardScaler(ScikitStandardScaler):
         X = X.copy()
         # insert dummy columns into df if not provided
         if partial_cols is not None:
-            for col in self.columns:
+            for col in self.columns:  # ty: ignore[not-iterable]
                 if col not in X.columns:
                     X[col] = 0
 
@@ -1043,11 +1097,6 @@ class PolynomialFeatures(BaseTransformer):
     def __init__(self, degree=2, interaction_only=False):
         self.degree = degree
         self.interaction_only = interaction_only
-        self.SkPolynomialFeatures = SkPolynomialFeatures(
-            degree=self.degree,
-            interaction_only=self.interaction_only,
-            include_bias=False
-        )
 
     def fit(self, X, y=None, **fit_params):
         """Fit the transformer on X.
@@ -1057,6 +1106,11 @@ class PolynomialFeatures(BaseTransformer):
         :rtype: Returns self.
         """
         self.columns = X.columns
+        self.SkPolynomialFeatures = SkPolynomialFeatures(
+            degree=self.degree,
+            interaction_only=self.interaction_only,
+            include_bias=False
+        )
         self.SkPolynomialFeatures.fit(X.values)
 
         # get polynomial feature names
@@ -1068,7 +1122,7 @@ class PolynomialFeatures(BaseTransformer):
         # for each polynomial feature name (x0, x1, etc)
         # map to df column name
         self.name_dict = OrderedDict()
-        for n in np.arange(0, self.SkPolynomialFeatures.n_features_in_):
+        for n in np.arange(0, len(self.columns)):
             self.name_dict[self.poly_feat[n]] = [self.columns[n]]
 
         # reverse OrderedDict to avoid name issues

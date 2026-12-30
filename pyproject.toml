@@ -91,3 +91,11 @@ select = ["E", "F", "W"]
 
 [tool.ty.src]
 include = ["src"]
+
+[tool.ty.rules]
+# transform doesn't use the "copy" argument from scikit-learn's version
+incompatible-method-override = "ignore"
+
+[tool.ty.analysis]
+# patsy builds its list of functions when it is imported
+allowed-unresolved-imports = ["patsy.**"]
