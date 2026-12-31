@@ -125,3 +125,22 @@ To run the tests on one set of versions::
 
     $ make test-row-oldest
 
+Releasing
+---------
+
+For maintainers. GitHub Actions uploads the package, so passwords and tokens
+for PyPI aren't needed.
+
+1. Update the version, which also updates ``uv.lock``::
+
+    $ uv version --bump minor
+
+2. Add the version and date to ``HISTORY.rst``, and merge to `master`.
+3. To try it on TestPyPI first, run the "Release" workflow from `master` on the
+   Actions page on GitHub.
+4. Push a tag with the same name as the version::
+
+    $ git tag -a 0.3.0 -m "0.3.0"
+    $ git push origin 0.3.0
+
+5. When the tests have passed, approve the upload to PyPI on the Actions page.
