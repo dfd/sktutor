@@ -2,7 +2,7 @@
 History
 =======
 
-0.3.0 (unreleased)
+0.3.0 (2026-12-30)
 ------------------
 
 Supported versions:
