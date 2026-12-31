@@ -51,6 +51,11 @@ docs = [
     "sphinx>=7.4",
 ]
 
+[tool.uv.dependency-groups]
+# older versions of these tools have security warnings that won't be fixed
+dev = { requires-python = ">=3.10" }
+docs = { requires-python = ">=3.13" }
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/sktutor"]
 
